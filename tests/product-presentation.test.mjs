@@ -7,7 +7,7 @@ const start=script.indexOf('function woItemPurchaseNotes('),end=script.indexOf('
 const context={URL,woItemImages:i=>[i.image],escapeHtml:s=>String(s??'').replaceAll('<','&lt;')};
 vm.runInNewContext(script.slice(start,end)+';this.notes=woItemPurchaseNotes;',context);
 const notes=context.notes({name:'Pikachu PSA 10',image:'https://tcgplayer-cdn.tcgplayer.com/product/1.jpg'},'/item/copy/slug');
-assert.match(notes,/Reference image/);assert.match(notes,/not been recorded separately/);assert.match(notes,/Certificate number has not been provided/);assert.match(notes,/shipping-and-returns/);assert.match(notes,/\/item\/copy\/slug/);
+assert.match(notes,/Reference image/);assert.match(notes,/not been recorded separately/);assert.match(notes,/Certificate number is not shown in this quick view/);assert.match(notes,/shipping-and-returns/);assert.match(notes,/\/item\/copy\/slug/);
 assert.doesNotMatch(context.notes({name:'Raw card',image:'https://shop.example/actual.jpg'},'/item/raw/card'),/Reference image|grading details/i);
 assert.match(context.notes({gradingCompany:'PSA',grade:'10',certNumber:'<cert>'},'/item/slab/card'),/Recorded grade: PSA 10/);
 assert.match(context.notes({gradingCompany:'PSA',grade:'10',certNumber:'<cert>'},'/item/slab/card'),/&lt;cert>/);

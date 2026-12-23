@@ -2062,7 +2062,7 @@ function woItemPurchaseNotes(item, shareUrl){
   var graded=!!(item.gradingCompany||item.productTypeSlug==='graded'||/\\b(?:PSA|BGS|CGC|SGC)\\s+[0-9]/i.test(item.name||''));
   return '<div data-wo-purchase-notes style="font:13px/1.5 system-ui;color:var(--wo-text-sub);margin-top:12px;">'+
     (reference?'<p>Reference image. Ask for exact-copy photos when condition or grading matters.</p>':'')+
-    (graded?'<p>'+((item.gradingCompany&&item.grade)?'Recorded grade: '+escapeHtml(item.gradingCompany)+' '+escapeHtml(item.grade)+'.':'Grading details have not been recorded separately; the title may mention a grade.')+' '+(item.certNumber?'Certificate: '+escapeHtml(item.certNumber)+'.':'Certificate number has not been provided.')+'</p>':'')+
+    (graded?'<p>'+((item.gradingCompany&&item.grade)?'Recorded grade: '+escapeHtml(item.gradingCompany)+' '+escapeHtml(item.grade)+'.':'Grading details have not been recorded separately; the title may mention a grade.')+' '+(item.certNumber?'Certificate: '+escapeHtml(item.certNumber)+'.':'Certificate number is not shown in this quick view.')+'</p>':'')+
     '<p>U.S. shipping; cost calculated at checkout. <a href="/shipping-and-returns" style="color:var(--wo-accent)">Shipping, pickup &amp; returns</a></p><a href="'+escapeHtml(shareUrl)+'" style="color:var(--wo-accent);font-weight:700;">Full product details &amp; ask the shop →</a></div>';
 }
 
