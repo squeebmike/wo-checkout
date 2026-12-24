@@ -2444,6 +2444,7 @@ document.addEventListener('DOMContentLoaded', function(){
   // Supplies nav entry at runtime as a safety net while the shared Webflow
   // navigation component is updated.
   Array.prototype.forEach.call(document.querySelectorAll('#navbarID a'),function(link){
+    if(link.closest('[data-mp-organized="true"]'))return;
     var href=link.getAttribute('href')||'';
     if(/^supplies$/i.test((link.textContent||'').trim())||/[?&]cat=supplies(?:&|$)/i.test(href)){
       var label=link.querySelector('strong');
