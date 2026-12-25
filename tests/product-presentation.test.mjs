@@ -12,3 +12,7 @@ assert.doesNotMatch(context.notes({name:'Raw card',image:'https://shop.example/a
 assert.match(context.notes({gradingCompany:'PSA',grade:'10',certNumber:'<cert>'},'/item/slab/card'),/Recorded grade: PSA 10/);
 assert.match(context.notes({gradingCompany:'PSA',grade:'10',certNumber:'<cert>'},'/item/slab/card'),/&lt;cert>/);
 console.log('Quick view photo/grade honesty, escaped certificate, policy and exact product link passed');
+
+assert.match(context.notes({quantity:1},'/item/a'),/We ship tomorrow/);
+assert.doesNotMatch(context.notes({quantity:999,dropship:true},'/item/a'),/We ship tomorrow/);
+assert.doesNotMatch(context.notes({quantity:1,presaleShipsLater:true},'/item/a'),/We ship tomorrow/);

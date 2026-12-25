@@ -297,14 +297,14 @@ function getInventoryApiBase(env) { return (env.WO_INVENTORY_API_BASE || DEFAULT
 //
 // Requires a Service Binding named INVENTORY_API pointed at still-resonance-4f87
 // (Cloudflare dashboard -> wo-checkout -> Settings -> Bindings -> Add -> Service binding).
-async function fetchInventoryApi(env, path) {
+async function fetchInventoryApi(env, path, init) {
   if (!env.INVENTORY_API) {
     const err = new Error("INVENTORY_API service binding is not configured -- add it in Cloudflare dashboard -> wo-checkout -> Settings -> Bindings -> Service binding -> still-resonance-4f87");
     err.status = 501;
     throw err;
   }
   const url = getInventoryApiBase(env) + path;
-  const res = await env.INVENTORY_API.fetch(url);
+  const res = await env.INVENTORY_API.fetch(url, init);
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
@@ -509,8 +509,10 @@ async function handleCreateIntent(request, env, origin) {
   // Items with only one copy left get the exclusive hold below; the stock
   // check here finds them.
   const lastCopyIds = [];
+  const shopShippingItems = [];
+  const separateShippingItems = [];
   for (const it of items) {
-    if (!it.id || getRunDropKey(it.id)) continue; // run-drop items aren't in Supabase inventory_items; capped separately above
+    if (!it.id || getRunDropKey(it.id)) { separateShippingItems.push(it); continue; } // limited-run products retain their configured shipping schedule
     const qty = Math.max(1, parseInt(it.qty, 10) || 1);
     try {
       const result = await fetchInventoryApi(env, "/public/storefront/item?store_id=" + encodeURIComponent(getStoreId(env)) + "&id=" + encodeURIComponent(it.id));
@@ -530,6 +532,8 @@ async function handleCreateIntent(request, env, origin) {
         return json({ error: item.dropship ? `You can order at most ${DROPSHIP_MAX_QTY_PER_ORDER} of "${it.name || item.name}" per order.` : `"${it.name || it.id}" doesn't have ${qty} available. Refresh your cart and try again.` }, 409, corsHeaders(origin));
       }
       it.price = Number(item.price || 0);
+      if(item.dropship)separateShippingItems.push(it);
+      else shopShippingItems.push({itemId:it.id,quantity:qty});
     } catch (e) {
       console.error("[WO] Stock check failed for", it.id, e.message);
       return json({ error: "Could not verify stock. Please try again." }, 502, corsHeaders(origin));
@@ -550,6 +554,24 @@ async function handleCreateIntent(request, env, origin) {
 
   const tiers = getShippingTiers(env);
   const totals = cartTotals(items, tiers, fulfillment.method);
+  // One carrier quote for shop inventory, never per-item price tiers. Supplier
+  // and limited-run fees retain their existing schedule and remain separate.
+  if(shopShippingItems.length>20)return json({error:'Please check out with up to 20 different shop items at a time.'},400,corsHeaders(origin));
+  if(fulfillment.method==='shipping' && shopShippingItems.length){
+    try {
+      const quote=await fetchInventoryApi(env,'/public/storefront/shipping-quote',{
+        method:'POST',headers:{'Content-Type':'application/json','CF-Connecting-IP':request.headers.get('CF-Connecting-IP')||'unknown'},
+        body:JSON.stringify({storeId:getStoreId(env),items:shopShippingItems,destination:fulfillment.shippingAddress})
+      });
+      if(!quote.ok||!quote.data?.ok||!Number.isSafeInteger(quote.data.shippingFeeCents)||quote.data.shippingFeeCents<=0)
+        return json({error:quote.data?.error||'Could not verify shipping. Please try again or choose pickup.'},quote.status>=400?quote.status:502,corsHeaders(origin));
+      const separate=cartTotals(separateShippingItems,tiers,'shipping').shipping;
+      totals.shopShipping=quote.data.shippingFeeCents/100;
+      totals.supplierShipping=separate;
+      totals.shipping=round2(totals.shopShipping+separate);
+      totals.grand=round2(totals.subtotal+totals.shipping);
+    }catch(error){return json({error:'Could not verify shipping. Please try again or choose pickup.'},502,corsHeaders(origin));}
+  }
   if (totals.grand <= 0) return json({ error: "Invalid cart total" }, 400, corsHeaders(origin));
 
   const stripeKey = env.STRIPE_SECRET_KEY || "";
@@ -580,6 +602,8 @@ async function handleCreateIntent(request, env, origin) {
       reservationId,
       itemIds: items.map((i) => i.id).filter(Boolean).join(","),
       source: "walkoffsc-checkout",
+      shippingFeeCents: String(Math.round(totals.shipping*100)),
+      subtotalCents: String(Math.round(totals.subtotal*100)),
       fulfillmentMethod: fulfillment.method
     }
   };
@@ -634,6 +658,12 @@ async function handleConfirmOrder(request, env, origin) {
     return json({ error: "Payment not authorized yet (status: " + pi.status + ")" }, 400, corsHeaders(origin));
   }
 
+  // For new payments the verified charge metadata is authoritative, including
+  // shipping. A stale browser cart must not rewrite the paid shipping line.
+  const paidShipping=Number(pi.metadata?.shippingFeeCents),paidSubtotal=Number(pi.metadata?.subtotalCents);
+  if(Number.isSafeInteger(paidShipping)&&paidShipping>=0&&Number.isSafeInteger(paidSubtotal)&&paidSubtotal>=0){
+    body.totals={...(body.totals||{}),shipping:paidShipping/100,subtotal:paidSubtotal/100,grand:(paidShipping+paidSubtotal)/100};
+  }
   const order = {
     id: piId,
     paymentIntentId: piId,
@@ -1469,9 +1499,8 @@ function renderDrawerItems(){
   var totals = computeTotals(cart);
   var totalsEl = document.getElementById('wo-cart-totals');
   if(totalsEl) totalsEl.innerHTML =
-    '<div style="display:flex;justify-content:space-between;margin-bottom:6px;color:var(--wo-text,#444);"><span>Subtotal</span><span>$'+totals.subtotal.toFixed(2)+'</span></div>' +
-    '<div style="display:flex;justify-content:space-between;margin-bottom:10px;color:var(--wo-text,#777);opacity:.7;"><span>Shipping</span><span>$'+totals.shipping.toFixed(2)+'</span></div>' +
-    '<div style="display:flex;justify-content:space-between;font-size:18px;font-weight:800;color:var(--wo-text,#1a1a1a);padding-top:10px;border-top:1px solid rgba(255,255,255,.15);"><span>Total</span><span>$'+totals.grand.toFixed(2)+'</span></div>' +
+    '<div style="margin-bottom:10px;color:var(--wo-text-sub);">Shipping is confirmed before payment. Supplier items may arrive separately.</div>' +
+    '<div style="display:flex;justify-content:space-between;font-size:18px;font-weight:800;color:var(--wo-text,#1a1a1a);padding-top:10px;border-top:1px solid rgba(255,255,255,.15);"><span>Subtotal</span><span>$'+totals.subtotal.toFixed(2)+'</span></div>' +
     (totals.hasPreorder ? '<div style="font-size:11px;color:var(--wo-text,#888);opacity:.75;margin-top:10px;line-height:1.4;">Comic preorders are paid separately, one FOC week at a time, with their own pickup/shipping choice -- checkout will walk you through each.</div>' : '');
   renderCartBadge();
   if(totalsEl&&getBookCart().length)totalsEl.insertAdjacentHTML('beforeend','<p>Publisher books are checked out separately from shelf stock and preorders.</p><a href="/books?cart=1" style="display:block;padding:14px;text-align:center;color:inherit;border:1px solid currentColor;border-radius:8px">Checkout publisher books →</a>');
@@ -1493,7 +1522,7 @@ var _fulfillMethod = 'pickup_fedway';
 var FULFILL_OPTIONS = [
   { method:'pickup_fedway', label:'Local Pickup — Fed Way Commons', desc:'We’re there most weekends. We’ll text/call to arrange a pickup time.' },
   { method:'pickup_kitsap', label:'Local Meetup — Kitsap County', desc:'We’ll coordinate a meeting spot and time with you directly.' },
-  { method:'shipping', label:'Ship to me', desc:'Calculated by item price at checkout.' }
+  { method:'shipping', label:'Ship to me', desc:'Shop items use a carrier quote after your address. Supplier deliveries may ship separately.' }
 ];
 
 var WO_INPUT_CSS = 'width:100%;box-sizing:border-box;padding:13px 14px;margin-bottom:10px;border:1.5px solid rgba(255,255,255,.2);border-radius:9px;font-size:15px;color:var(--wo-text,#1a1a1a);background:var(--wo-surface-alt,#fafafa);outline:none;transition:border-color .15s ease,background .15s ease;';
@@ -1676,13 +1705,14 @@ function submitCheckoutStep1(){
   });
 }
 
-var _checkoutContact = null, _checkoutAmountCents = 0;
+var _checkoutContact = null, _checkoutAmountCents = 0, _verifiedCheckoutTotals = null;
 
 function showPaymentStep(data){
+  _verifiedCheckoutTotals = data.totals;
   document.getElementById('wo-co-step1').style.display = 'none';
   document.getElementById('wo-co-step2').style.display = 'block';
   var totalLine = document.getElementById('wo-co-total-line');
-  if(totalLine) totalLine.innerHTML = 'Total: <b>$'+((data.amountCents||0)/100).toFixed(2)+'</b>';
+  if(totalLine) totalLine.innerHTML = 'Items: $'+Number(data.totals?.subtotal||0).toFixed(2)+'<br>Shipping: $'+Number(data.totals?.shipping||0).toFixed(2)+(data.totals?.supplierShipping>0?'<br>Includes separate supplier / limited-run shipping: $'+Number(data.totals.supplierShipping).toFixed(2):'')+'<br>Total: <b>$'+((data.amountCents||0)/100).toFixed(2)+'</b>';
   mountStripe();
 }
 
@@ -1722,7 +1752,7 @@ function confirmCheckoutPayment(){
   }).then(function(res){
     if(res.error){ showErr2(res.error.message); return; }
     var cart = getCart();
-    var totals = computeTotals(cart);
+    var totals = _verifiedCheckoutTotals || computeTotals(cart);
     return fetch(API_BASE + '/api/order/confirm', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({
@@ -2063,7 +2093,8 @@ function woItemPurchaseNotes(item, shareUrl){
   return '<div data-wo-purchase-notes style="font:13px/1.5 system-ui;color:var(--wo-text-sub);margin-top:12px;">'+
     (reference?'<p>Reference image. Ask for exact-copy photos when condition or grading matters.</p>':'')+
     (graded?'<p>'+((item.gradingCompany&&item.grade)?'Recorded grade: '+escapeHtml(item.gradingCompany)+' '+escapeHtml(item.grade)+'.':'Grading details have not been recorded separately; the title may mention a grade.')+' '+(item.certNumber?'Certificate: '+escapeHtml(item.certNumber)+'.':'Certificate number is not shown in this quick view.')+'</p>':'')+
-    '<p>U.S. shipping; cost calculated at checkout. <a href="/shipping-and-returns" style="color:var(--wo-accent)">Shipping, pickup &amp; returns</a></p><a href="'+escapeHtml(shareUrl)+'" style="color:var(--wo-accent);font-weight:700;">Full product details &amp; ask the shop →</a></div>';
+    '<p>'+(item.presaleShipsLater?'Preorder: ships after the books arrive.':item.dropship||item.supplierSku?'Ships from our supplier and may arrive separately.':Number(item.quantity)>0?'We ship tomorrow. Applies to paid, in-stock shop items.':'Ask us about availability.')+'</p>'+
+    '<p>U.S. shipping; review the cost before paying. <a href="/shipping-and-returns" style="color:var(--wo-accent)">Shipping, pickup &amp; returns</a></p><a href="'+escapeHtml(shareUrl)+'" style="color:var(--wo-accent);font-weight:700;">Full product details &amp; ask the shop →</a></div>';
 }
 
 function openWoLiveItemDetail(item, returnFocus){

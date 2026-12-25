@@ -22,6 +22,7 @@ const env={
   WO_RESERVATIONS:reservations, WO_ORDERS:new MemoryKV(),
   INVENTORY_API:{ async fetch(input){
     const url=new URL(String(input)), item=stock[url.searchParams.get('id')];
+    if(url.pathname==='/public/storefront/shipping-quote')return Response.json({ok:true,shippingFeeCents:515,real:true});
     if(url.pathname==='/public/storefront/item')return item?Response.json({ok:true,item}):Response.json({ok:false,error:'Item is not currently available'},{status:409});
     throw new Error('Unexpected inventory request: '+url.pathname);
   }},
